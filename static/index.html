@@ -50,6 +50,16 @@
         <label>低於均價（%）<input name="drop_pct" type="number" min="5" max="90"></label>
         <label>均價回溯天數<input name="baseline_days" type="number" min="7" max="90"></label>
       </div>
+      <div class="section-title">行程規則（確保到當地玩得夠）</div>
+      <div class="grid2">
+        <label>最少停留（晚）<input name="min_nights" type="number" min="0" max="30"></label>
+        <label>最多停留（晚，0=不限）<input name="max_nights" type="number" min="0" max="60"></label>
+        <label>長程最少停留（晚）<input name="min_nights_longhaul" type="number" min="0" max="30"></label>
+        <label>長程定義（單程 ≥ 小時）<input name="longhaul_hours" type="number" min="1" max="30" step="0.5"></label>
+        <label>去程最晚抵達（當地）<input name="latest_arrival" type="time"></label>
+        <label>回程最早起飛（當地）<input name="earliest_return" type="time"></label>
+      </div>
+      <div class="section-title">特價門檻</div>
       <label>任何目的地低於此價就通知（NT$，可留空）
         <input name="global_max_price" type="number" min="0" step="100">
       </label>

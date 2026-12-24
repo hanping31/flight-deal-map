@@ -10,9 +10,11 @@ import random
 import sqlite3
 import subprocess
 import threading
+import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dtime
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -37,6 +39,13 @@ DEFAULT_CONFIG = {
     "thresholds": {},            # 個別目的地門檻，例如 {"TYO": 8000}
     "notify_cooldown_days": 3,   # 同一目的地的通知冷卻天數（除非再降 5% 以上）
     "notify": True,
+    # 行程規則：確保到當地玩得夠
+    "min_nights": 2,             # 在當地至少幾晚（3 天 2 夜 = 2）
+    "min_nights_longhaul": 5,    # 長程航線至少幾晚
+    "longhaul_hours": 8,         # 單程飛行幾小時以上算長程
+    "max_nights": 7,             # 最多幾晚（0 = 不限）
+    "latest_arrival": "14:00",   # 去程最晚抵達當地時間（空字串 = 不限）
+    "earliest_return": "14:00",  # 回程最早起飛當地時間（空字串 = 不限）
 }
 
 # Travelpayouts 繁中資料裡有些大城市名稱仍是英文，這裡補上
@@ -109,6 +118,10 @@ def db():
             depart_date TEXT, return_date TEXT, link TEXT, created_at TEXT);
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(quotes)")}
+    for col, typ in [("depart_at", "TEXT"), ("arrive_at", "TEXT"), ("return_at", "TEXT"), ("nights", "INTEGER")]:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE quotes ADD COLUMN {col} {typ}")
     return conn
 
 
@@ -188,41 +201,98 @@ def _months_in_window(window_days):
     return months
 
 
-def fetch_travelpayouts(cfg):
-    """查詢每個月份從出發地飛往所有目的地的最便宜來回票，回傳每個目的地最低價。"""
+def _dt(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def check_itinerary(cfg, dep, ret, dur_to_min):
+    """依行程規則檢查。dep/ret 為含時區的 datetime（ret 是回程在當地的起飛時間）。
+
+    回傳 (ok, info)，info 含抵達時間、在當地的晚數、是否長程。
+    """
+    arr = (dep + timedelta(minutes=dur_to_min)).astimezone(ret.tzinfo) if dur_to_min else None
+    nights = (ret.date() - (arr or dep).date()).days
+    long_haul = bool(dur_to_min) and dur_to_min >= float(cfg["longhaul_hours"]) * 60
+    info = {"depart_at": dep.isoformat(), "arrive_at": arr.isoformat() if arr else None,
+            "return_at": ret.isoformat(), "nights": nights}
+    need = int(cfg["min_nights_longhaul"] if long_haul else cfg["min_nights"])
+    if nights < need:
+        return False, info
+    if int(cfg.get("max_nights") or 0) and nights > int(cfg["max_nights"]):
+        return False, info
+    if cfg.get("latest_arrival") and arr and arr.strftime("%H:%M") > cfg["latest_arrival"]:
+        return False, info
+    if cfg.get("earliest_return") and ret.strftime("%H:%M") < cfg["earliest_return"]:
+        return False, info
+    return True, info
+
+
+def _api(cfg, **params):
     token = cfg["token"].strip()
-    today = date.today()
-    end = today + timedelta(days=int(cfg["window_days"]))
-    best = {}
-    for month in _months_in_window(int(cfg["window_days"])):
-        params = {
-            "origin": cfg["origin"], "departure_at": month, "one_way": "false",
-            "unique": "true", "sorting": "price", "limit": 1000,
-            "currency": cfg["currency"], "token": token,
+    params.update(origin=cfg["origin"], one_way="false", sorting="price", limit=1000,
+                  currency=cfg["currency"], token=token)
+    url = API_URL + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "X-Access-Token": token})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        payload = json.load(r)
+    if not payload.get("success", True):
+        raise RuntimeError(payload.get("error") or "API 回傳失敗")
+    return payload.get("data", [])
+
+
+def _pick(cfg, rows, best, seen):
+    """從 API 結果中挑出每個目的地「符合行程規則」的最便宜行程。"""
+    today = date.today().isoformat()
+    end = (date.today() + timedelta(days=int(cfg["window_days"]))).isoformat()
+    for it in rows:
+        dest, price = it.get("destination"), it.get("price")
+        if not dest or price is None or dest == cfg["origin"]:
+            continue
+        if not it.get("departure_at") or not it.get("return_at"):
+            continue
+        seen.add(dest)
+        dep, ret = _dt(it["departure_at"]), _dt(it["return_at"])
+        if not (today <= dep.date().isoformat() <= end):
+            continue
+        if dest in best and best[dest]["price"] <= price:
+            continue
+        ok, info = check_itinerary(cfg, dep, ret, it.get("duration_to"))
+        if not ok:
+            continue
+        link = it.get("link")
+        best[dest] = {
+            "dest": dest, "price": int(round(price)),
+            "depart_date": dep.date().isoformat(), "return_date": ret.date().isoformat(),
+            "airline": it.get("airline") or "", "transfers": it.get("transfers"),
+            "link": ("https://www.aviasales.com" + link) if link else
+                    booking_link(cfg["origin"], dest, dep.date().isoformat(), ret.date().isoformat()),
+            **info,
         }
-        url = API_URL + "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "X-Access-Token": token})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            payload = json.load(r)
-        if not payload.get("success", True):
-            raise RuntimeError(payload.get("error") or "API 回傳失敗")
-        for it in payload.get("data", []):
-            dep = (it.get("departure_at") or "")[:10]
-            if not dep or not (today.isoformat() <= dep <= end.isoformat()):
-                continue
-            dest = it.get("destination")
-            price = it.get("price")
-            if not dest or price is None or dest == cfg["origin"]:
-                continue
-            if dest in best and best[dest]["price"] <= price:
-                continue
-            ret = (it.get("return_at") or "")[:10] or None
-            link = it.get("link")
-            link = ("https://www.aviasales.com" + link) if link else booking_link(cfg["origin"], dest, dep, ret)
-            best[dest] = {
-                "dest": dest, "price": int(round(price)), "depart_date": dep, "return_date": ret,
-                "airline": it.get("airline") or "", "transfers": it.get("transfers"), "link": link,
-            }
+
+
+MAX_EXTRA_DESTS = 60
+
+
+def fetch_travelpayouts(cfg):
+    """查詢出發地飛往所有目的地的來回票，只保留符合行程規則的最便宜行程。
+
+    1. 每個月份各查一次「每個目的地最便宜」與「全部結果」。
+    2. 若某目的地最便宜的票都不符合規則（例如只待 1 晚），再單獨查詢該目的地找其他日期。
+    """
+    months = _months_in_window(int(cfg["window_days"]))
+    best, seen = {}, set()
+    for month in months:
+        _pick(cfg, _api(cfg, departure_at=month, unique="true"), best, seen)
+        _pick(cfg, _api(cfg, departure_at=month), best, seen)
+    missing = sorted(seen - best.keys())[:MAX_EXTRA_DESTS]
+    for dest in missing:
+        for month in months:
+            try:
+                _pick(cfg, _api(cfg, departure_at=month, destination=dest), best, seen)
+            except Exception as e:
+                print(f"[scan] {dest} {month} 查詢失敗：", e)
+            time.sleep(0.25)
+    print(f"[scan] 看到 {len(seen)} 個目的地，{len(best)} 個有符合規則的行程（另查 {len(missing)} 個）")
     return list(best.values())
 
 
@@ -254,13 +324,25 @@ def fetch_mock(cfg, when=None, rng=None):
         price = base * rng.uniform(0.9, 1.12)
         if rng.random() < 0.06:
             price = base * rng.uniform(0.5, 0.68)  # 特價！
-        dep = today + timedelta(days=rng.randint(3, int(cfg["window_days"])))
-        ret = dep + timedelta(days=rng.randint(3, 14))
+        hours = km / 750 + 0.6 + (0 if km < 4500 else rng.choice([0, 3, 5]))
+        dest_tz = timezone(timedelta(hours=round(c["lon"] / 15)))
+        tpe_tz = timezone(timedelta(hours=8))
+        for _ in range(20):  # 產生一個符合行程規則的行程
+            day = today + timedelta(days=rng.randint(3, int(cfg["window_days"])))
+            dep = datetime.combine(day, dtime(rng.choice([1, 7, 8, 10, 13, 16, 23]), rng.choice([0, 25, 50])), tpe_tz)
+            arr_local = (dep + timedelta(hours=hours)).astimezone(dest_tz)
+            ret_day = arr_local.date() + timedelta(days=rng.randint(2, 7))
+            ret = datetime.combine(ret_day, dtime(rng.choice([9, 12, 14, 16, 18, 20]), rng.choice([0, 30])), dest_tz)
+            ok, info = check_itinerary(cfg, dep, ret, int(hours * 60))
+            if ok:
+                break
+        if not ok:
+            continue
+        d1, d2 = dep.date().isoformat(), ret.date().isoformat()
         out.append({
-            "dest": code, "price": int(round(price / 10) * 10),
-            "depart_date": dep.isoformat(), "return_date": ret.isoformat(),
+            "dest": code, "price": int(round(price / 10) * 10), "depart_date": d1, "return_date": d2,
             "airline": rng.choice(MOCK_AIRLINES), "transfers": 0 if km < 4500 else rng.choice([0, 1, 1]),
-            "link": booking_link(cfg["origin"], code, dep.isoformat(), ret.isoformat()),
+            "link": booking_link(cfg["origin"], code, d1, d2), **info,
         })
     return out
 
@@ -271,7 +353,7 @@ def evaluate(conn, cfg, dest, price, before_iso, exclude_scan=None):
     since = (datetime.fromisoformat(before_iso) - timedelta(days=int(cfg["baseline_days"]))).isoformat()
     rows = conn.execute(
         "SELECT MIN(price) p FROM quotes WHERE dest=? AND fetched_at>=? AND fetched_at<? "
-        "AND scan_id IS NOT ? GROUP BY scan_id",
+        "AND scan_id IS NOT ? AND nights IS NOT NULL GROUP BY scan_id",
         (dest, since, before_iso, exclude_scan),
     ).fetchall()
     hist = [r["p"] for r in rows]
@@ -312,10 +394,11 @@ def _store_scan(conn, cfg, quotes, source, when):
     )
     sid = cur.lastrowid
     conn.executemany(
-        "INSERT INTO quotes(scan_id,dest,price,depart_date,return_date,airline,transfers,link,fetched_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO quotes(scan_id,dest,price,depart_date,return_date,airline,transfers,link,fetched_at,"
+        "depart_at,arrive_at,return_at,nights) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(sid, q["dest"], q["price"], q["depart_date"], q["return_date"], q["airline"],
-          q["transfers"], q["link"], ts) for q in quotes],
+          q["transfers"], q["link"], ts, q.get("depart_at"), q.get("arrive_at"), q.get("return_at"),
+          q.get("nights")) for q in quotes],
     )
     return sid, ts
 

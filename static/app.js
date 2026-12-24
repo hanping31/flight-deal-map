@@ -18,6 +18,10 @@ const until = (iso) => {
   return `${Math.floor(m / 60)} 小時 ${m % 60} 分後`;
 };
 
+const hm = (iso) => (iso ? iso.slice(11, 16) : "");
+const mdhm = (iso) => (iso ? `${md(iso.slice(0, 10))} ${hm(iso)}` : "—");
+const nightsTxt = (d) => (d.nights != null ? `${d.nights + 1} 天 ${d.nights} 夜` : "");
+
 let S = null;            // 最新狀態
 let focused = null;      // 目前選取的目的地代碼
 let zoomK = 1;
@@ -131,7 +135,7 @@ function showTip(e, d) {
   tip.hidden = false;
   tip.innerHTML = `<b>${d.name}</b> <span style="color:var(--muted)">${d.country}・${d.code}</span><br>
     來回 <b>${fmt(d.price)}</b>${d.discount != null ? `　<span class="${d.is_deal ? "deal-tag" : ""}">比均價${d.discount >= 0 ? "低" : "高"} ${Math.abs(d.discount)}%</span>` : ""}<br>
-    <span style="color:var(--muted)">${md(d.depart_date)} 出發${d.return_date ? ` → ${md(d.return_date)} 回程` : ""}</span>`;
+    <span style="color:var(--muted)">${md(d.depart_date)} 出發${d.return_date ? ` → ${md(d.return_date)} 回程` : ""}　${nightsTxt(d)}</span>`;
   const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 10);
   tip.style.left = x + "px";
   tip.style.top = e.clientY + 14 + "px";
@@ -144,7 +148,7 @@ function itemHTML(d) {
   return `<div class="item ${d.is_deal ? "deal" : ""} ${d.code === focused ? "focus" : ""}" data-code="${d.code}">
     <div class="name">${d.name}<small>${d.country}</small></div>
     <div class="price">${fmt(d.price)}</div>
-    <div class="meta">${md(d.depart_date)}${d.return_date ? " – " + md(d.return_date) : ""}・${d.transfers === 0 ? "直飛" : d.transfers != null ? d.transfers + " 轉" : ""}</div>
+    <div class="meta">${md(d.depart_date)}${d.return_date ? " – " + md(d.return_date) : ""}・${nightsTxt(d)}・${d.transfers === 0 ? "直飛" : d.transfers != null ? d.transfers + " 轉" : ""}</div>
     <div class="off">${off}</div></div>`;
 }
 
@@ -198,9 +202,12 @@ async function setFocus(code, fly) {
     <div class="big ${d.is_deal ? "deal" : ""}">${fmt(d.price)} <span style="font-size:13px;color:var(--muted);font-weight:400">來回</span></div>
     ${d.reasons.map((r) => `<div class="reason">🔥 ${r}</div>`).join("")}
     <div class="facts">
-      <div>去程<b>${d.depart_date}</b></div>
-      <div>回程<b>${d.return_date || "—"}</b></div>
-      <div>航空・轉機<b>${d.airline || "—"}・${d.transfers === 0 ? "直飛" : (d.transfers ?? "?") + " 轉"}</b></div>
+      <div>去程起飛（臺北）<b>${d.depart_at ? mdhm(d.depart_at) : d.depart_date}</b></div>
+      <div>抵達（當地）<b>${mdhm(d.arrive_at)}</b></div>
+      <div>停留<b>${nightsTxt(d) || "—"}</b></div>
+      <div>回程起飛（當地）<b>${d.return_at ? mdhm(d.return_at) : d.return_date || "—"}</b></div>
+      <div>航空<b>${d.airline || "—"}</b></div>
+      <div>轉機<b>${d.transfers === 0 ? "直飛" : (d.transfers ?? "?") + " 轉"}</b></div>
     </div>
     <svg id="spark"></svg>
     <div class="spark-cap"><span>近 60 天最低價走勢</span><span>${d.baseline ? "虛線 = 均價 " + fmt(d.baseline) : "歷史資料累積中"}</span></div>
@@ -228,7 +235,8 @@ function drawSpark(hist, baseline) {
 const form = $("#settings");
 function fillSettings() {
   const c = S.config;
-  for (const k of ["scan_interval_hours", "window_days", "drop_pct", "baseline_days"]) form[k].value = c[k];
+  for (const k of ["scan_interval_hours", "window_days", "drop_pct", "baseline_days", "min_nights",
+    "max_nights", "min_nights_longhaul", "longhaul_hours", "latest_arrival", "earliest_return"]) form[k].value = c[k] ?? "";
   form.global_max_price.value = c.global_max_price ?? "";
   form.thresholds.value = Object.entries(c.thresholds || {}).map(([k, v]) => `${k} ${v}`).join("\n");
   form.notify.checked = c.notify !== false;
@@ -246,14 +254,16 @@ form.addEventListener("submit", async (e) => {
     drop_pct: +form.drop_pct.value, baseline_days: +form.baseline_days.value,
     global_max_price: form.global_max_price.value ? +form.global_max_price.value : null,
     thresholds: th, notify: form.notify.checked,
+    min_nights: +form.min_nights.value, max_nights: +form.max_nights.value,
+    min_nights_longhaul: +form.min_nights_longhaul.value, longhaul_hours: +form.longhaul_hours.value,
+    latest_arrival: form.latest_arrival.value, earliest_return: form.earliest_return.value,
   };
   const tok = form.token.value.trim();
   if (tok) body.token = tok;
   await fetch("/api/config", { method: "POST", body: JSON.stringify(body) });
   form.token.value = "";
-  toast("設定已儲存" + (tok ? "，將使用真實機票資料重新掃描" : ""));
-  if (tok) scanNow();
-  else refresh();
+  toast("設定已儲存，重新掃描中…");
+  scanNow();
 });
 $("#test-notify").onclick = () => fetch("/api/test-notify", { method: "POST" });
 

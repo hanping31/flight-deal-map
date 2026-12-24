@@ -58,6 +58,8 @@ def build_state():
                 "is_deal": bool(reasons), "reasons": reasons,
                 "depart_date": r["depart_date"], "return_date": r["return_date"],
                 "airline": r["airline"], "transfers": r["transfers"], "link": r["link"],
+                "depart_at": r["depart_at"], "arrive_at": r["arrive_at"], "return_at": r["return_at"],
+                "nights": r["nights"],
             })
     dests.sort(key=lambda d: d["price"])
     alerts = [dict(a) for a in conn.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT 50").fetchall()]
@@ -84,7 +86,8 @@ def build_state():
 def history(dest):
     conn = core.db()
     rows = conn.execute(
-        "SELECT fetched_at t, MIN(price) p FROM quotes WHERE dest=? AND fetched_at>=? GROUP BY scan_id ORDER BY fetched_at",
+        "SELECT fetched_at t, MIN(price) p FROM quotes WHERE dest=? AND fetched_at>=? AND nights IS NOT NULL "
+        "GROUP BY scan_id ORDER BY fetched_at",
         (dest, (datetime.now() - timedelta(days=60)).isoformat()),
     ).fetchall()
     conn.close()
