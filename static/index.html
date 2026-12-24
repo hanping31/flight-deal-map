@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出國神器</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map-wrap">
+  <svg id="map"></svg>
+  <div id="tooltip" hidden></div>
+</div>
+
+<header id="brand">
+  <div class="logo">✈︎</div>
+  <div>
+    <h1>出國神器</h1>
+    <p id="status">載入中…</p>
+  </div>
+  <span id="mock-badge" hidden>模擬資料</span>
+</header>
+
+<div id="legend">
+  <div class="legend-row"><span class="pulse-dot"></span>特價（主動通知）</div>
+  <div class="legend-row"><span class="grad"></span></div>
+  <div class="legend-scale"><span id="lg-min"></span><span>來回票價</span><span id="lg-max"></span></div>
+</div>
+
+<aside id="panel">
+  <nav>
+    <button data-tab="deals" class="active">特價 <b id="deal-count">0</b></button>
+    <button data-tab="all">全部目的地</button>
+    <button data-tab="settings">設定</button>
+  </nav>
+  <section id="tab-deals" class="tab active"></section>
+  <section id="tab-all" class="tab">
+    <input id="search" type="search" placeholder="搜尋城市、國家或代碼">
+    <div id="all-list"></div>
+  </section>
+  <section id="tab-settings" class="tab">
+    <form id="settings">
+      <label>Travelpayouts API Token
+        <input name="token" type="password" placeholder="留空 = 使用模擬資料" autocomplete="off">
+        <small id="token-hint"></small>
+      </label>
+      <div class="grid2">
+        <label>掃描間隔（小時）<input name="scan_interval_hours" type="number" min="0.5" step="0.5"></label>
+        <label>搜尋天數<input name="window_days" type="number" min="7" max="90"></label>
+        <label>低於均價（%）<input name="drop_pct" type="number" min="5" max="90"></label>
+        <label>均價回溯天數<input name="baseline_days" type="number" min="7" max="90"></label>
+      </div>
+      <label>任何目的地低於此價就通知（NT$，可留空）
+        <input name="global_max_price" type="number" min="0" step="100">
+      </label>
+      <label>個別目的地門檻（每行一個，例如 <code>TYO 8000</code>）
+        <textarea name="thresholds" rows="4" placeholder="TYO 8000&#10;BKK 6000"></textarea>
+      </label>
+      <label class="check"><input name="notify" type="checkbox"> 發現特價時發送 macOS 通知</label>
+      <div class="actions">
+        <button type="submit" class="primary">儲存</button>
+        <button type="button" id="test-notify">測試通知</button>
+      </div>
+      <p class="note">申請 Token：到 travelpayouts.com 註冊 → Profile → API token。價格來自 Aviasales 近期搜尋快取，訂票前請以實際頁面為準。</p>
+    </form>
+  </section>
+</aside>
+
+<div id="detail" hidden></div>
+<button id="scan-now" title="立即掃描">↻ 立即掃描</button>
+<div id="toasts"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+<script src="app.js"></script>
+</body>
+</html>
