@@ -48,6 +48,8 @@ DEFAULT_CONFIG = {
     "latest_arrival": "16:00",   # 去程最晚抵達當地時間（空字串 = 不限）
     "earliest_return": "12:00",  # 回程最早起飛當地時間（空字串 = 不限）
     "combine_oneway": True,      # 也用「去程單程＋回程單程」組合找行程
+    # Skyscanner 不販售這些國家的航線（連結會查無結果），所以不列入
+    "exclude_countries": ["RU", "BY"],
 }
 
 # Travelpayouts 繁中資料裡有些大城市名稱仍是英文，這裡補上
@@ -171,6 +173,7 @@ def cities():
                     "name": name,
                     "name_en": c.get("name_translations", {}).get("en", ""),
                     "country": _countries.get(c.get("country_code"), c.get("country_code", "")),
+                    "country_code": c.get("country_code", ""),
                     "lat": co["lat"], "lon": co["lon"],
                 }
     return _cities
@@ -185,12 +188,70 @@ def haversine_km(a, b):
     return 2 * r * math.asin(math.sqrt(h))
 
 
-def booking_link(origin, dest, depart, ret):
-    d = datetime.strptime(depart, "%Y-%m-%d")
-    s = f"{origin}{d:%d%m}{dest}"
-    if ret:
-        s += f"{datetime.strptime(ret, '%Y-%m-%d'):%d%m}"
-    return f"https://www.aviasales.com/search/{s}1"
+SKYSCANNER = "https://www.skyscanner.com.tw/transport/flights"
+
+
+def _minutes(t):
+    return t.hour * 60 + t.minute
+
+
+def _stops_param(transfers):
+    if transfers == 0:
+        return "!oneStop,!twoPlusStops"   # 只看直飛
+    if transfers == 1:
+        return "!twoPlusStops"            # 最多轉機一次
+    return None
+
+
+def outbound_window(cfg, dep, arr):
+    """把「最晚抵達當地時間」換算成 Skyscanner 能篩的「去程最晚起飛時間」（出發地時間，分鐘）。"""
+    dep_min = _minutes(dep)
+    if not cfg.get("latest_arrival") or not arr:
+        return None
+    hh, mm = map(int, cfg["latest_arrival"].split(":"))
+    limit = arr.replace(hour=hh, minute=mm, second=0)       # 抵達當天的期限（當地時間）
+    latest_dep = (limit - (arr - dep)).astimezone(dep.tzinfo)  # 扣掉飛行時間 → 出發地時間
+    if latest_dep.date() != dep.date():
+        return None                                         # 跨日的長程航班不限制
+    return (0, max(_minutes(latest_dep), dep_min))
+
+
+def skyscanner_link(cfg, orig, dest, dep, arr=None, ret=None, transfers=None):
+    """產生 Skyscanner 搜尋網址，預先帶好機場、日期、直飛與出發時段篩選。
+
+    dep/arr/ret 為含時區的 datetime；ret 為 None 時產生單程網址。
+    """
+    path = f"{SKYSCANNER}/{orig.lower()}/{dest.lower()}/{dep:%y%m%d}/"
+    if ret is not None:
+        path += f"{ret:%y%m%d}/"
+    q = [("adultsv2", "1"), ("cabinclass", "economy"), ("rtn", "1" if ret is not None else "0")]
+    stops = _stops_param(transfers)
+    if stops:
+        q.append(("stops", stops))
+    out = outbound_window(cfg, dep, arr) or (0, 1439)
+    windows = [f"{out[0]}-{out[1]}"]
+    if ret is not None:
+        back_from = 0
+        if cfg.get("earliest_return"):
+            hh, mm = map(int, cfg["earliest_return"].split(":"))
+            back_from = min(hh * 60 + mm, _minutes(ret))
+        windows.append(f"{back_from}-1439")
+    if windows != ["0-1439"] and windows != ["0-1439", "0-1439"]:
+        q.append(("departure-times", ",".join(windows)))
+    return path + "?" + "&".join(f"{k}={v}" for k, v in q)
+
+
+def return_leg_link(cfg, orig, dest, ret, transfers=None):
+    """單程組合的回程網址：只篩「回程最早起飛時間」。"""
+    path = f"{SKYSCANNER}/{orig.lower()}/{dest.lower()}/{ret:%y%m%d}/"
+    q = [("adultsv2", "1"), ("cabinclass", "economy"), ("rtn", "0")]
+    stops = _stops_param(transfers)
+    if stops:
+        q.append(("stops", stops))
+    if cfg.get("earliest_return"):
+        hh, mm = map(int, cfg["earliest_return"].split(":"))
+        q.append(("departure-times", f"{min(hh * 60 + mm, _minutes(ret))}-1439"))
+    return path + "?" + "&".join(f"{k}={v}" for k, v in q)
 
 
 # ---------------------------------------------------------------- 抓價 ----
@@ -262,13 +323,14 @@ def _pick(cfg, rows, best, seen):
         ok, info = check_itinerary(cfg, dep, ret, it.get("duration_to"))
         if not ok:
             continue
-        link = it.get("link")
+        arr = _dt(info["arrive_at"]) if info["arrive_at"] else None
+        transfers = max(it.get("transfers") or 0, it.get("return_transfers") or 0)
         best[dest] = {
             "dest": dest, "price": int(round(price)), "kind": "roundtrip",
             "depart_date": dep.date().isoformat(), "return_date": ret.date().isoformat(),
             "airline": it.get("airline") or "", "transfers": it.get("transfers"),
-            "link": ("https://www.aviasales.com" + link) if link else
-                    booking_link(cfg["origin"], dest, dep.date().isoformat(), ret.date().isoformat()),
+            "link": skyscanner_link(cfg, it.get("origin_airport") or cfg["origin"],
+                                    it.get("destination_airport") or dest, dep, arr, ret, transfers),
             **info,
         }
 
@@ -291,7 +353,12 @@ def _grouped(cfg, origin, dest, month):
             return list(data.values()) if isinstance(data, dict) else data
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt == 0:
-                time.sleep(30)
+                time.sleep(60)
+                continue
+            raise
+        except urllib.error.URLError:
+            if attempt == 0:  # 連線被拒（通常是短時間呼叫太多），等一下再試
+                time.sleep(60)
                 continue
             raise
 
@@ -324,12 +391,19 @@ def _combine(cfg, dest, outs, backs, best):
                 "depart_date": dep.date().isoformat(), "return_date": ret.date().isoformat(),
                 "airline": airlines,
                 "transfers": max(o.get("transfers") or 0, b.get("transfers") or 0),
-                "link": "https://www.aviasales.com" + o["link"] if o.get("link") else
-                        booking_link(cfg["origin"], dest, dep.date().isoformat(), None),
-                "link_back": "https://www.aviasales.com" + b["link"] if b.get("link") else
-                             booking_link(dest, cfg["origin"], ret.date().isoformat(), None),
+                "link": skyscanner_link(cfg, o.get("origin_airport") or cfg["origin"],
+                                        o.get("destination_airport") or dest, dep,
+                                        _dt(info["arrive_at"]) if info["arrive_at"] else None,
+                                        None, o.get("transfers")),
+                "link_back": return_leg_link(cfg, b.get("origin_airport") or dest,
+                                             b.get("destination_airport") or cfg["origin"], ret,
+                                             b.get("transfers")),
                 **info,
             }
+
+
+def excluded(cfg, dest):
+    return cities().get(dest, {}).get("country_code") in set(cfg.get("exclude_countries") or [])
 
 
 def fetch_travelpayouts(cfg):
@@ -357,23 +431,26 @@ def fetch_travelpayouts(cfg):
                 print("[scan] 單程目的地查詢失敗：", e)
         failures = 0
         for dest in sorted(seen):
+            if excluded(cfg, dest):
+                continue
             outs, backs = [], []
             try:
                 for month in months:
                     outs += _grouped(cfg, cfg["origin"], dest, month)
-                    time.sleep(0.1)
+                    time.sleep(0.4)
                 if outs:
                     for month in back_months:
                         backs += _grouped(cfg, dest, cfg["origin"], month)
-                        time.sleep(0.1)
+                        time.sleep(0.4)
             except Exception as e:
                 failures += 1
                 print(f"[scan] {dest} 單程查詢失敗：", e)
                 if failures >= 5:
-                    print("[scan] 失敗次數過多（可能被限流），本次略過其餘單程組合")
-                    break
+                    # 結果不完整會讓地圖少掉很多目的地、也會拉低均價，所以整次掃描視為失敗，保留上次結果
+                    raise RuntimeError("Travelpayouts 暫時拒絕連線（可能是呼叫太頻繁），已保留上次的掃描結果")
                 continue
             _combine(cfg, dest, outs, backs, best)
+    best = {d: q for d, q in best.items() if not excluded(cfg, d)}
     n_combo = sum(1 for q in best.values() if q.get("kind") == "combo")
     print(f"[scan] 看到 {len(seen)} 個目的地，{len(best)} 個有符合規則的行程"
           f"（來回票可用 {n_roundtrip} 個；最終有 {n_combo} 個採用單程組合）")
@@ -426,7 +503,9 @@ def fetch_mock(cfg, when=None, rng=None):
         out.append({
             "dest": code, "price": int(round(price / 10) * 10), "depart_date": d1, "return_date": d2,
             "airline": rng.choice(MOCK_AIRLINES), "transfers": 0 if km < 4500 else rng.choice([0, 1, 1]),
-            "link": booking_link(cfg["origin"], code, d1, d2), **info,
+            "link": skyscanner_link(cfg, cfg["origin"], code, dep,
+                                    _dt(info["arrive_at"]) if info["arrive_at"] else None, ret, 0 if km < 4500 else None),
+            **info,
         })
     return out
 

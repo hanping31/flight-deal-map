@@ -49,6 +49,8 @@ def build_state():
     if last_ok:
         rows = conn.execute("SELECT * FROM quotes WHERE scan_id=?", (last_ok["id"],)).fetchall()
         for r in rows:
+            if core.excluded(cfg, r["dest"]):
+                continue
             baseline, discount, reasons = core.evaluate(conn, cfg, r["dest"], r["price"], r["fetched_at"], r["scan_id"])
             c = cs.get(r["dest"], {})
             dests.append({
@@ -62,7 +64,8 @@ def build_state():
                 "nights": r["nights"], "kind": r["kind"] or "roundtrip", "link_back": r["link_back"],
             })
     dests.sort(key=lambda d: d["price"])
-    alerts = [dict(a) for a in conn.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT 50").fetchall()]
+    alerts = [dict(a) for a in conn.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT 50").fetchall()
+              if not core.excluded(cfg, a["dest"])]
     for a in alerts:
         a["name"] = cs.get(a["dest"], {}).get("name", a["dest"])
     conn.close()
@@ -100,6 +103,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        # 網頁檔案每次都重新驗證，避免瀏覽器用到舊版程式
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
 
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode()

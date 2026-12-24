@@ -20,6 +20,13 @@ const until = (iso) => {
 
 const hm = (iso) => (iso ? iso.slice(11, 16) : "");
 const mdhm = (iso) => (iso ? `${md(iso.slice(0, 10))} ${hm(iso)}` : "—");
+// 拿掉轉機與時段篩選，只保留機場與日期
+const unfiltered = (url) => {
+  const u = new URL(url);
+  u.searchParams.delete("stops");
+  u.searchParams.delete("departure-times");
+  return u.toString();
+};
 const comboTag = (d) => (d.kind === "combo" ? `<span class="combo-tag">單程組合</span>` : "");
 const nightsTxt = (d) => (d.nights != null ? `${d.nights + 1} 天 ${d.nights} 夜` : "");
 
@@ -214,9 +221,11 @@ async function setFocus(code, fly) {
     <div class="spark-cap"><span>近 60 天最低價走勢</span><span>${d.baseline ? "虛線 = 均價 " + fmt(d.baseline) : "歷史資料累積中"}</span></div>
     ${d.kind === "combo"
       ? `<div class="combo-note">去程與回程是兩張獨立的單程票，需分開訂購。若去程延誤導致錯過回程，航空公司不負責。</div>
-         <a class="book" href="${d.link}" target="_blank" rel="noopener">訂去程 →</a>
-         <a class="book secondary" href="${d.link_back}" target="_blank" rel="noopener">訂回程 →</a>`
-      : `<a class="book" href="${d.link}" target="_blank" rel="noopener">查看並訂票 →</a>`}`;
+         <a class="book" href="${d.link}" target="_blank" rel="noopener">Skyscanner 去程 →</a>
+         <a class="book secondary" href="${d.link_back}" target="_blank" rel="noopener">Skyscanner 回程 →</a>`
+      : `<a class="book" href="${d.link}" target="_blank" rel="noopener">在 Skyscanner 查看並訂票 →</a>`}
+    <div class="link-note">已預先篩選日期、機場、轉機與起飛時段；Skyscanner 為即時報價，價格可能與此處不同。
+      若顯示查無結果，可改用不篩選的搜尋：<a href="${unfiltered(d.link)}" target="_blank" rel="noopener">${d.kind === "combo" ? "去程" : "來回"}</a>${d.link_back ? `・<a href="${unfiltered(d.link_back)}" target="_blank" rel="noopener">回程</a>` : ""}</div>`;
   box.querySelector(".close").onclick = () => setFocus(null);
   const hist = await fetch(`/api/history?dest=${code}`).then((r) => r.json());
   drawSpark(hist, d.baseline);
