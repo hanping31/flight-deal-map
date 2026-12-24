@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出國神器｜桃園出發全球特價機票地圖</title>
+<meta name="description" content="常駐掃描桃園出發 60 天內飛往全世界的便宜來回機票，用世界地圖標示特價目的地並主動通知。">
+<style>
+  :root { --bg:#0a1020; --panel:#121a30; --text:#e8edf7; --muted:#8a97b3; --deal:#ff5a5f; --accent:#4fd1c5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); line-height:1.7;
+    font-family:-apple-system,"PingFang TC","Noto Sans TC","Helvetica Neue",sans-serif; }
+  main { max-width:980px; margin:0 auto; padding:64px 24px 80px; }
+  .logo { width:56px; height:56px; border-radius:14px; display:grid; place-items:center; font-size:28px;
+    background:linear-gradient(135deg,var(--deal),#ff9f43); }
+  h1 { font-size:44px; margin:20px 0 4px; letter-spacing:2px; }
+  .lead { font-size:19px; color:var(--muted); margin:0 0 32px; max-width:640px; }
+  .shot { width:100%; border-radius:16px; border:1px solid rgba(255,255,255,.08);
+    box-shadow:0 30px 80px rgba(0,0,0,.5); display:block; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin:48px 0; }
+  .card { background:var(--panel); border:1px solid rgba(255,255,255,.06); border-radius:14px; padding:20px 22px; }
+  .card h3 { margin:0 0 6px; font-size:17px; }
+  .card p { margin:0; color:var(--muted); font-size:15px; }
+  .card .ic { font-size:22px; }
+  h2 { font-size:24px; margin:48px 0 12px; }
+  ol { color:var(--muted); padding-left:22px; }
+  ol b { color:var(--text); }
+  code { background:rgba(255,255,255,.08); padding:2px 6px; border-radius:5px; color:var(--accent); }
+  .btn { display:inline-block; margin-top:8px; padding:12px 22px; border-radius:10px; background:var(--deal);
+    color:#fff; font-weight:600; text-decoration:none; }
+  footer { margin-top:64px; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo">✈︎</div>
+  <h1>出國神器</h1>
+  <p class="lead">機票價格每天都在變。出國神器常駐在你的電腦上，持續掃描從桃園出發、兩個月內飛往全世界的來回機票，一發現特別便宜的目的地，就在世界地圖上標出來並主動通知你。</p>
+
+  <img class="shot" src="screenshot.jpg" alt="出國神器的世界地圖畫面：特價目的地以紅色脈衝光圈與航線標示">
+
+  <div class="grid">
+    <div class="card"><div class="ic">🗺️</div><h3>世界地圖主視覺</h3><p>以桃園為中心，一眼看出全世界哪裡便宜。點選城市即可看價格走勢與航班資訊。</p></div>
+    <div class="card"><div class="ic">🔥</div><h3>自動偵測特價</h3><p>比近 30 天均價便宜 25% 以上，或低於你自訂的門檻，就會被標記為特價。</p></div>
+    <div class="card"><div class="ic">🔔</div><h3>主動通知</h3><p>發現特價時跳出 macOS 系統通知，地圖上同步出現脈衝光圈和飛行航線。</p></div>
+    <div class="card"><div class="ic">⏱️</div><h3>背景常駐</h3><p>每隔幾小時自動掃描一次並保存歷史價格，登入電腦後自動啟動。</p></div>
+  </div>
+
+  <h2>如何使用</h2>
+  <ol>
+    <li>下載專案，執行 <code>python3 server.py</code>，打開 <code>http://127.0.0.1:8787</code>。</li>
+    <li>在「設定」貼上 Travelpayouts API token，即可使用真實機票資料。</li>
+    <li>執行 <code>./install.sh</code>，讓它登入後自動常駐。</li>
+  </ol>
+  <a class="btn" href="https://github.com/hanping31/flight-deal-map">在 GitHub 查看原始碼 →</a>
+
+  <footer>價格資料來自 Aviasales／Travelpayouts，為近期搜尋快取，訂票前請以實際頁面為準。</footer>
+</main>
+</body>
+</html>
