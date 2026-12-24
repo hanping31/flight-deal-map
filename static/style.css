@@ -131,3 +131,8 @@ button.primary, .book { background: var(--deal); border-color: var(--deal); colo
   animation: slidein .35s ease-out; max-width: 300px; }
 .toast b { color: var(--deal); }
 @keyframes slidein { from { transform: translateX(-30px); opacity: 0; } }
+
+.combo-tag { display: inline-block; font-size: 11px; font-weight: 500; color: var(--origin); border: 1px solid rgba(255, 209, 102, .35);
+  background: rgba(255, 209, 102, .1); border-radius: 99px; padding: 0 7px; margin-left: 6px; vertical-align: 2px; }
+.combo-note { font-size: 12px; color: var(--muted); margin-bottom: 10px; line-height: 1.6; }
+.book.secondary { background: rgba(255, 255, 255, .08); border-color: var(--border); margin-left: 6px; }

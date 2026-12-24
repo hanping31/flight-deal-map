@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -44,8 +45,9 @@ DEFAULT_CONFIG = {
     "min_nights_longhaul": 5,    # 長程航線至少幾晚
     "longhaul_hours": 8,         # 單程飛行幾小時以上算長程
     "max_nights": 7,             # 最多幾晚（0 = 不限）
-    "latest_arrival": "14:00",   # 去程最晚抵達當地時間（空字串 = 不限）
-    "earliest_return": "14:00",  # 回程最早起飛當地時間（空字串 = 不限）
+    "latest_arrival": "16:00",   # 去程最晚抵達當地時間（空字串 = 不限）
+    "earliest_return": "12:00",  # 回程最早起飛當地時間（空字串 = 不限）
+    "combine_oneway": True,      # 也用「去程單程＋回程單程」組合找行程
 }
 
 # Travelpayouts 繁中資料裡有些大城市名稱仍是英文，這裡補上
@@ -119,7 +121,8 @@ def db():
         """
     )
     cols = {r[1] for r in conn.execute("PRAGMA table_info(quotes)")}
-    for col, typ in [("depart_at", "TEXT"), ("arrive_at", "TEXT"), ("return_at", "TEXT"), ("nights", "INTEGER")]:
+    for col, typ in [("depart_at", "TEXT"), ("arrive_at", "TEXT"), ("return_at", "TEXT"), ("nights", "INTEGER"),
+                     ("kind", "TEXT"), ("link_back", "TEXT")]:
         if col not in cols:
             conn.execute(f"ALTER TABLE quotes ADD COLUMN {col} {typ}")
     return conn
@@ -229,8 +232,8 @@ def check_itinerary(cfg, dep, ret, dur_to_min):
 
 def _api(cfg, **params):
     token = cfg["token"].strip()
-    params.update(origin=cfg["origin"], one_way="false", sorting="price", limit=1000,
-                  currency=cfg["currency"], token=token)
+    params = {"origin": cfg["origin"], "one_way": "false", "sorting": "price", "limit": 1000,
+              "currency": cfg["currency"], **params, "token": token}
     url = API_URL + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": UA, "X-Access-Token": token})
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -261,7 +264,7 @@ def _pick(cfg, rows, best, seen):
             continue
         link = it.get("link")
         best[dest] = {
-            "dest": dest, "price": int(round(price)),
+            "dest": dest, "price": int(round(price)), "kind": "roundtrip",
             "depart_date": dep.date().isoformat(), "return_date": ret.date().isoformat(),
             "airline": it.get("airline") or "", "transfers": it.get("transfers"),
             "link": ("https://www.aviasales.com" + link) if link else
@@ -270,29 +273,110 @@ def _pick(cfg, rows, best, seen):
         }
 
 
-MAX_EXTRA_DESTS = 60
+GROUPED_URL = "https://api.travelpayouts.com/aviasales/v3/grouped_prices"
+
+
+def _grouped(cfg, origin, dest, month):
+    """單程票：某月份每個出發日的最便宜航班。遇到限流（HTTP 429）會等待後重試一次。"""
+    token = cfg["token"].strip()
+    params = {"origin": origin, "destination": dest, "departure_at": month, "group_by": "departure_at",
+              "currency": cfg["currency"], "token": token}
+    url = GROUPED_URL + "?" + urllib.parse.urlencode(params)
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "X-Access-Token": token})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                payload = json.load(r)
+            data = payload.get("data") or {}
+            return list(data.values()) if isinstance(data, dict) else data
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt == 0:
+                time.sleep(30)
+                continue
+            raise
+
+
+def _combine(cfg, dest, outs, backs, best):
+    """把去程單程與回程單程配對，找出符合行程規則且最便宜的組合。"""
+    today = date.today().isoformat()
+    end = (date.today() + timedelta(days=int(cfg["window_days"]))).isoformat()
+    for o in outs:
+        if not o.get("departure_at") or o.get("price") is None:
+            continue
+        dep = _dt(o["departure_at"])
+        if not (today <= dep.date().isoformat() <= end):
+            continue
+        for b in backs:
+            if not b.get("departure_at") or b.get("price") is None:
+                continue
+            price = o["price"] + b["price"]
+            if dest in best and best[dest]["price"] <= price:
+                continue
+            ret = _dt(b["departure_at"])
+            ok, info = check_itinerary(cfg, dep, ret, o.get("duration_to") or o.get("duration"))
+            if not ok:
+                continue
+            airlines = o.get("airline") or ""
+            if b.get("airline") and b.get("airline") != airlines:
+                airlines = f"{airlines} / {b['airline']}"
+            best[dest] = {
+                "dest": dest, "price": int(round(price)), "kind": "combo",
+                "depart_date": dep.date().isoformat(), "return_date": ret.date().isoformat(),
+                "airline": airlines,
+                "transfers": max(o.get("transfers") or 0, b.get("transfers") or 0),
+                "link": "https://www.aviasales.com" + o["link"] if o.get("link") else
+                        booking_link(cfg["origin"], dest, dep.date().isoformat(), None),
+                "link_back": "https://www.aviasales.com" + b["link"] if b.get("link") else
+                             booking_link(dest, cfg["origin"], ret.date().isoformat(), None),
+                **info,
+            }
 
 
 def fetch_travelpayouts(cfg):
-    """查詢出發地飛往所有目的地的來回票，只保留符合行程規則的最便宜行程。
+    """查詢出發地飛往所有目的地的行程，只保留符合行程規則的最便宜行程。
 
-    1. 每個月份各查一次「每個目的地最便宜」與「全部結果」。
-    2. 若某目的地最便宜的票都不符合規則（例如只待 1 晚），再單獨查詢該目的地找其他日期。
+    1. 來回票：每個月份各查一次「每個目的地最便宜」與「全部結果」。
+    2. 單程組合：對每個目的地查詢每日最便宜的去程與回程單程票，配對出符合規則的組合，
+       若比來回票便宜（或根本沒有合格來回票）就採用。
     """
     months = _months_in_window(int(cfg["window_days"]))
     best, seen = {}, set()
     for month in months:
         _pick(cfg, _api(cfg, departure_at=month, unique="true"), best, seen)
         _pick(cfg, _api(cfg, departure_at=month), best, seen)
-    missing = sorted(seen - best.keys())[:MAX_EXTRA_DESTS]
-    for dest in missing:
-        for month in months:
+    n_roundtrip = len(best)
+    if cfg.get("combine_oneway", True):
+        # 回程可能落在搜尋區間之後，多查一個月
+        back_months = _months_in_window(int(cfg["window_days"]) + int(cfg.get("max_nights") or 14))
+        for month in months:  # 也從單程票資料中發現目的地
             try:
-                _pick(cfg, _api(cfg, departure_at=month, destination=dest), best, seen)
+                for it in _api(cfg, departure_at=month, one_way="true"):
+                    if it.get("destination") and it["destination"] != cfg["origin"]:
+                        seen.add(it["destination"])
             except Exception as e:
-                print(f"[scan] {dest} {month} 查詢失敗：", e)
-            time.sleep(0.25)
-    print(f"[scan] 看到 {len(seen)} 個目的地，{len(best)} 個有符合規則的行程（另查 {len(missing)} 個）")
+                print("[scan] 單程目的地查詢失敗：", e)
+        failures = 0
+        for dest in sorted(seen):
+            outs, backs = [], []
+            try:
+                for month in months:
+                    outs += _grouped(cfg, cfg["origin"], dest, month)
+                    time.sleep(0.1)
+                if outs:
+                    for month in back_months:
+                        backs += _grouped(cfg, dest, cfg["origin"], month)
+                        time.sleep(0.1)
+            except Exception as e:
+                failures += 1
+                print(f"[scan] {dest} 單程查詢失敗：", e)
+                if failures >= 5:
+                    print("[scan] 失敗次數過多（可能被限流），本次略過其餘單程組合")
+                    break
+                continue
+            _combine(cfg, dest, outs, backs, best)
+    n_combo = sum(1 for q in best.values() if q.get("kind") == "combo")
+    print(f"[scan] 看到 {len(seen)} 個目的地，{len(best)} 個有符合規則的行程"
+          f"（來回票可用 {n_roundtrip} 個；最終有 {n_combo} 個採用單程組合）")
     return list(best.values())
 
 
@@ -395,10 +479,10 @@ def _store_scan(conn, cfg, quotes, source, when):
     sid = cur.lastrowid
     conn.executemany(
         "INSERT INTO quotes(scan_id,dest,price,depart_date,return_date,airline,transfers,link,fetched_at,"
-        "depart_at,arrive_at,return_at,nights) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "depart_at,arrive_at,return_at,nights,kind,link_back) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(sid, q["dest"], q["price"], q["depart_date"], q["return_date"], q["airline"],
           q["transfers"], q["link"], ts, q.get("depart_at"), q.get("arrive_at"), q.get("return_at"),
-          q.get("nights")) for q in quotes],
+          q.get("nights"), q.get("kind", "roundtrip"), q.get("link_back")) for q in quotes],
     )
     return sid, ts
 
@@ -471,7 +555,7 @@ def run_scan():
             if len(new_alerts) == 1:
                 name, q, reasons = new_alerts[0]
                 notify_mac(f"✈️ {name} 特價 NT${q['price']:,}",
-                           f"{q['depart_date']} 出發・{reasons[0]}", q["link"])
+                           f"{q['depart_date']} 出發{'（單程組合）' if q.get('kind') == 'combo' else ''}・{reasons[0]}", q["link"])
             else:
                 new_alerts.sort(key=lambda a: a[1]["price"])
                 body = "、".join(f"{n} NT${q['price']:,}" for n, q, _ in new_alerts[:4])

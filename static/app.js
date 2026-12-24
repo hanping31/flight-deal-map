@@ -20,6 +20,7 @@ const until = (iso) => {
 
 const hm = (iso) => (iso ? iso.slice(11, 16) : "");
 const mdhm = (iso) => (iso ? `${md(iso.slice(0, 10))} ${hm(iso)}` : "—");
+const comboTag = (d) => (d.kind === "combo" ? `<span class="combo-tag">單程組合</span>` : "");
 const nightsTxt = (d) => (d.nights != null ? `${d.nights + 1} 天 ${d.nights} 夜` : "");
 
 let S = null;            // 最新狀態
@@ -134,7 +135,7 @@ const tip = $("#tooltip");
 function showTip(e, d) {
   tip.hidden = false;
   tip.innerHTML = `<b>${d.name}</b> <span style="color:var(--muted)">${d.country}・${d.code}</span><br>
-    來回 <b>${fmt(d.price)}</b>${d.discount != null ? `　<span class="${d.is_deal ? "deal-tag" : ""}">比均價${d.discount >= 0 ? "低" : "高"} ${Math.abs(d.discount)}%</span>` : ""}<br>
+    ${d.kind === "combo" ? "單程組合" : "來回"} <b>${fmt(d.price)}</b>${d.discount != null ? `　<span class="${d.is_deal ? "deal-tag" : ""}">比均價${d.discount >= 0 ? "低" : "高"} ${Math.abs(d.discount)}%</span>` : ""}<br>
     <span style="color:var(--muted)">${md(d.depart_date)} 出發${d.return_date ? ` → ${md(d.return_date)} 回程` : ""}　${nightsTxt(d)}</span>`;
   const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 10);
   tip.style.left = x + "px";
@@ -146,7 +147,7 @@ function hideTip() { tip.hidden = true; }
 function itemHTML(d) {
   const off = d.discount != null && d.discount > 0 ? `-${d.discount}%` : "";
   return `<div class="item ${d.is_deal ? "deal" : ""} ${d.code === focused ? "focus" : ""}" data-code="${d.code}">
-    <div class="name">${d.name}<small>${d.country}</small></div>
+    <div class="name">${d.name}<small>${d.country}</small>${comboTag(d)}</div>
     <div class="price">${fmt(d.price)}</div>
     <div class="meta">${md(d.depart_date)}${d.return_date ? " – " + md(d.return_date) : ""}・${nightsTxt(d)}・${d.transfers === 0 ? "直飛" : d.transfers != null ? d.transfers + " 轉" : ""}</div>
     <div class="off">${off}</div></div>`;
@@ -199,7 +200,7 @@ async function setFocus(code, fly) {
   box.hidden = false;
   box.innerHTML = `<button class="close">✕</button>
     <h2>${d.name}<small>${d.country}・${d.code}</small></h2>
-    <div class="big ${d.is_deal ? "deal" : ""}">${fmt(d.price)} <span style="font-size:13px;color:var(--muted);font-weight:400">來回</span></div>
+    <div class="big ${d.is_deal ? "deal" : ""}">${fmt(d.price)} <span style="font-size:13px;color:var(--muted);font-weight:400">${d.kind === "combo" ? "去回程單程合計" : "來回"}</span> ${comboTag(d)}</div>
     ${d.reasons.map((r) => `<div class="reason">🔥 ${r}</div>`).join("")}
     <div class="facts">
       <div>去程起飛（臺北）<b>${d.depart_at ? mdhm(d.depart_at) : d.depart_date}</b></div>
@@ -211,7 +212,11 @@ async function setFocus(code, fly) {
     </div>
     <svg id="spark"></svg>
     <div class="spark-cap"><span>近 60 天最低價走勢</span><span>${d.baseline ? "虛線 = 均價 " + fmt(d.baseline) : "歷史資料累積中"}</span></div>
-    <a class="book" href="${d.link}" target="_blank" rel="noopener">查看並訂票 →</a>`;
+    ${d.kind === "combo"
+      ? `<div class="combo-note">去程與回程是兩張獨立的單程票，需分開訂購。若去程延誤導致錯過回程，航空公司不負責。</div>
+         <a class="book" href="${d.link}" target="_blank" rel="noopener">訂去程 →</a>
+         <a class="book secondary" href="${d.link_back}" target="_blank" rel="noopener">訂回程 →</a>`
+      : `<a class="book" href="${d.link}" target="_blank" rel="noopener">查看並訂票 →</a>`}`;
   box.querySelector(".close").onclick = () => setFocus(null);
   const hist = await fetch(`/api/history?dest=${code}`).then((r) => r.json());
   drawSpark(hist, d.baseline);
